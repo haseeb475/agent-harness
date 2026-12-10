@@ -1,6 +1,6 @@
 # Agent Harness
 
-[![CI](https://github.com/saad-khan-rind/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/saad-khan-rind/agent-harness/actions/workflows/ci.yml)
+[![CI](https://github.com/haseeb475/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/haseeb475/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 An open-source terminal agent. You give it a task; it runs a **ReAct loop** —
