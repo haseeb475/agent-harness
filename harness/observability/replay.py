@@ -687,7 +687,13 @@ def _totals(run: RunSummary) -> list[str]:
         + f", {signals.tool_calls} tool call{_s(signals.tool_calls)}"
         + (f" ({signals.tool_failures} failed)" if signals.tool_failures else ""),
         f"  {run.total_tokens:,} tokens "
-        f"({signals.prompt_tokens:,} in, {signals.completion_tokens:,} out)",
+        f"({signals.prompt_tokens:,} in, "
+        + (
+            f"{signals.cached_prompt_tokens:,} of them cached, "
+            if signals.cached_prompt_tokens
+            else ""
+        )
+        + f"{signals.completion_tokens:,} out)",
         f"  time: {_split(signals)}",
     ]
     if run.children:
@@ -868,7 +874,18 @@ def _tokens(record: dict[str, Any]) -> str:
     completion = _int(record.get("tokens_completion"))
     if not prompt and not completion:
         return ""
-    return f"  {prompt}+{completion} tokens"
+    attributes = record.get("attributes")
+    cached = (
+        _int(attributes.get("gen_ai.usage.cache_read.input_tokens"))
+        if isinstance(attributes, dict)
+        else 0
+    )
+    return f"  {prompt}+{completion} tokens{_cached(cached)}"
+
+
+def _cached(tokens: int) -> str:
+    """Render a cached-token count as a suffix, or nothing when it is 0."""
+    return f" ({tokens:,} cached)" if tokens else ""
 
 
 def _optional_str(value: Any) -> str | None:

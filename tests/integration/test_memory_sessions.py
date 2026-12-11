@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 from harness import cli, session
 from harness.memory.sessions import SESSIONS_FILENAME
-from tests.fakes import ScriptedLLM, call, text
+from tests.fakes import ScriptedLLM, call, sent_context, text
 
 # Memory sits beside the workspace, never inside it: that is the arrangement
 # the harness enforces at startup and the one the container ships (ADR-035).
@@ -72,13 +72,14 @@ def _run(monkeypatch: pytest.MonkeyPatch, script: ScriptedLLM, task: str) -> int
 
 
 def _system_prompt(script: ScriptedLLM) -> str:
-    """Return the system message from the model's last request.
+    """Return the context the model's last request carried.
 
     The *last* request, because ``ScriptedLLM`` records the whole history
-    every time; scanning all of them would double-count.
+    every time; scanning all of them would double-count. Both the system
+    message and the turn's own message, where memory now rides (ADR-122).
     """
     messages, _ = script.calls[-1]
-    return str(messages[0]["content"])
+    return sent_context(messages)
 
 
 def _observations(script: ScriptedLLM) -> list[str]:

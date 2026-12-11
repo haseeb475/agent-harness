@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from harness import cli, session
-from tests.fakes import ScriptedLLM, call, text
+from tests.fakes import ScriptedLLM, call, sent_context, text
 
 _CONFIG = """
 llm_base_url: https://example.invalid
@@ -188,8 +188,8 @@ def test_a_slot_replaces_rather_than_accumulating_through_a_real_run(
     about_food = ScriptedLLM([text("Pizza.")])
     _run(monkeypatch, about_food, "what food do I like")
 
-    name_prompt = str(about_name.calls[-1][0][0]["content"])
-    food_prompt = str(about_food.calls[-1][0][0]["content"])
+    name_prompt = sent_context(about_name.calls[-1][0])
+    food_prompt = sent_context(about_food.calls[-1][0])
 
     assert "Name: Alice" in name_prompt
     assert "Carol" not in name_prompt

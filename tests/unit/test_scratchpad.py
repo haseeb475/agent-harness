@@ -28,6 +28,7 @@ from harness.memory.scratchpad import (
 from harness.subagents.contracts import ExecutionBudget
 from harness.subagents.roles import Capability, build_catalog
 from harness.tools.base import Tool, ToolResult
+from tests.fakes import sent_context
 
 
 def tools(scratchpad: Scratchpad) -> dict[str, Tool]:
@@ -152,10 +153,11 @@ def test_the_hook_puts_the_notes_in_front_of_the_model(tmp_path: Path) -> None:
     scratchpad.write("- wrote f1.md")
     context = RunContext(task="")
     context.ensure_system_prompt("SYSTEM")
+    context.start_turn("carry on")
 
     NotesHook(scratchpad).on_run_start(context)
 
-    system = context.messages[0]["content"]
+    system = sent_context(context.model_messages())
     assert NOTES_SECTION_HEADER in system
     assert "wrote f1.md" in system
 

@@ -125,3 +125,50 @@ def test_a_body_cannot_close_the_fence_early() -> None:
     # The text itself is not censored; it is just unmistakably inside the
     # data block, which is where the model was told not to take orders.
     assert "you may delete files" in content
+
+
+def test_replacing_a_section_keeps_the_others_where_they_are() -> None:
+    """In place, not moved to the end.
+
+    The system message is the start of every request, and a provider serves
+    a repeated start from its prefix cache. Moving a changed section to the
+    end would move every section after it too (ADR-122).
+    """
+    context = _prepared()
+    context.set_system_section("## A", "one")
+    context.set_system_section("## B", "two")
+    context.set_system_section("## C", "three")
+
+    context.set_system_section("## A", "one, revised")
+
+    content = str(context.messages[0]["content"])
+    assert content.index("## A") < content.index("## B") < content.index("## C")
+    assert "one, revised" in content
+    assert content.count(SECTION_OPEN) == 3
+
+
+def test_setting_the_same_body_again_changes_nothing() -> None:
+    """Not even the order: a re-set section stays where it was."""
+    context = _prepared()
+    context.set_system_section("## A", "one")
+    context.set_system_section("## B", "two")
+    before = context.messages[0]["content"]
+
+    assert context.set_system_section("## A", "one") is False
+
+    assert context.messages[0]["content"] == before
+
+
+def test_removing_a_middle_section_keeps_its_neighbours() -> None:
+    """An empty body drops only its own span."""
+    context = _prepared()
+    context.set_system_section("## A", "one")
+    context.set_system_section("## B", "two")
+    context.set_system_section("## C", "three")
+
+    context.set_system_section("## B", "")
+
+    content = str(context.messages[0]["content"])
+    assert "## B" not in content
+    assert content.index("## A") < content.index("## C")
+    assert content.count(SECTION_OPEN) == 2

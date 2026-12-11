@@ -264,6 +264,7 @@ class DelegationPlanner:
             # loop's usage still covers every token spent this step.
             prompt_tokens=response.prompt_tokens,
             completion_tokens=response.completion_tokens,
+            cached_prompt_tokens=response.cached_prompt_tokens,
             finish_reason=response.finish_reason,
         )
 
