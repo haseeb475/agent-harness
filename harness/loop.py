@@ -196,7 +196,10 @@ class AgentLoop:
                 # --- Reason -------------------------------------------------
                 self._hook.before_llm(context)
                 try:
-                    response = self._llm.chat(context.messages, schemas)
+                    # The projection, not the stored list: it merges each
+                    # turn's context into its message, and sends every
+                    # earlier turn as the same bytes as last time (ADR-122).
+                    response = self._llm.chat(context.model_messages(), schemas)
                 except Exception as exc:
                     # Reported, then re-raised unchanged. The loop's contract
                     # is unchanged — an endpoint failure still ends the run
@@ -214,7 +217,11 @@ class AgentLoop:
                     raise
                 # Recorded before the hook so ``after_llm`` and ``on_run_end``
                 # both see session totals that include this call (ADR-031).
-                context.record_usage(response.prompt_tokens, response.completion_tokens)
+                context.record_usage(
+                    response.prompt_tokens,
+                    response.completion_tokens,
+                    response.cached_prompt_tokens,
+                )
                 self._hook.after_llm(context, response)
 
                 context.add_assistant_message(

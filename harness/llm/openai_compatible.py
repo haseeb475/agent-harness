@@ -148,6 +148,38 @@ def _usage_tokens(usage: Any) -> tuple[int, int]:
     return _as_token_count(prompt), _as_token_count(completion)
 
 
+def _field(container: Any, name: str) -> Any:
+    """Read ``name`` from a dict or an object alike; ``None`` when absent."""
+    if container is None:
+        return None
+    if isinstance(container, dict):
+        return container.get(name)
+    return getattr(container, name, None)
+
+
+def _cached_tokens(usage: Any) -> int:
+    """Read how many prompt tokens the provider served from its prefix cache.
+
+    Two spellings are in use behind the same OpenAI-compatible API:
+    ``prompt_tokens_details.cached_tokens`` (OpenAI, and the endpoints that
+    copy its usage block — Groq, OpenRouter, Gemini's compatibility layer)
+    and ``prompt_cache_hit_tokens`` (DeepSeek). The first one present wins.
+
+    Args:
+        usage: ``completion.usage``, an SDK object or a plain dict, or
+            ``None``.
+
+    Returns:
+        The cached count, or ``0`` when the provider did not report one —
+        a missing measurement, not a cache miss (ADR-031, ADR-122).
+    """
+    details = _field(usage, "prompt_tokens_details")
+    cached = _field(details, "cached_tokens")
+    if cached is None:
+        cached = _field(usage, "prompt_cache_hit_tokens")
+    return _as_token_count(cached)
+
+
 class OpenAICompatibleClient:
     """Chat client for the configured OpenAI-compatible inference endpoint."""
 
@@ -496,9 +528,8 @@ class OpenAICompatibleClient:
                     decode_error=decode_error,
                 )
             )
-        prompt_tokens, completion_tokens = _usage_tokens(
-            getattr(completion, "usage", None)
-        )
+        usage = getattr(completion, "usage", None)
+        prompt_tokens, completion_tokens = _usage_tokens(usage)
         # ``getattr`` because it is optional on the wire and absent from
         # some OpenAI-compatible servers and from most test stubs. Absent
         # means "not reported", which is different from "stop" and must not
@@ -511,6 +542,7 @@ class OpenAICompatibleClient:
             tool_calls=calls,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            cached_prompt_tokens=_cached_tokens(usage),
             finish_reason=str(finish_reason) if finish_reason else None,
         )
 

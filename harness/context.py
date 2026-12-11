@@ -8,9 +8,13 @@ Deliberately **not** in this module:
 
 * Long-term memory *storage*. Files that outlive the process live in
   :mod:`harness.memory`. What lives here is the mechanism that puts
-  harness-supplied material into the window —
-  :meth:`RunContext.set_system_section` — which memory and skills both use
-  and neither owns (ADR-034, ADR-038).
+  harness-supplied material into the window, which memory, notes and skills
+  all use and none of them owns (ADR-034, ADR-038). It has two halves, split
+  by how often the material changes: :meth:`RunContext.set_system_section`
+  for what is stable, and :meth:`RunContext.set_turn_section` for what
+  changes per turn. The split is what keeps the start of every request the
+  same, so the provider can serve it from its prefix cache
+  (:meth:`RunContext.model_messages`, ADR-122).
 
 Compaction of *old tool observations* lives here as :meth:`RunContext.compact`
 so the loop stays a caller, not an owner of the policy (ADR-032).
@@ -73,7 +77,9 @@ def message_chars(messages: list[dict[str, Any]]) -> int:
     """
     total = 0
     for message in messages:
-        content = message.get("content")
+        # The content as sent, turn context included: a budget that ignored
+        # it would let it grow the request past the window unseen.
+        content = wire_content(message)
         if isinstance(content, str):
             total += len(content)
         for call in message.get("tool_calls") or []:
@@ -81,8 +87,29 @@ def message_chars(messages: list[dict[str, Any]]) -> int:
     return total
 
 
-def _remove_section(content: str, header: str) -> str:
-    """Strip a previously injected section from a system message.
+def wire_content(message: dict[str, Any]) -> Any:
+    """Return a message's ``content`` as it is sent to the model.
+
+    The typed text, then the turn context when the message carries one
+    (ADR-122). The one definition both :meth:`RunContext.model_messages`
+    and :func:`message_chars` use, so what is measured is what is sent.
+
+    Args:
+        message: One stored message.
+
+    Returns:
+        The merged text, or the stored ``content`` unchanged — which may be
+        ``None`` for an assistant message that only calls tools.
+    """
+    extra = message.get(TURN_CONTEXT_KEY)
+    if not isinstance(extra, str):
+        return message.get("content")
+    typed = str(message.get("content") or "")
+    return f"{typed}\n\n{extra}" if typed else extra
+
+
+def _section_span(content: str, header: str) -> tuple[int, int] | None:
+    """Locate an injected section, from its header to its closing fence.
 
     Matching is anchored on the header line plus the fence rather than on
     the header alone. Anchoring on the header text alone would break the
@@ -92,31 +119,115 @@ def _remove_section(content: str, header: str) -> str:
 
     Args:
         content: Current system message text.
+        header: Section label to find.
+
+    Returns:
+        ``(start, end)`` such that ``content[start:end]`` is the whole
+        section, or ``None`` when it is absent. A section with no closing
+        fence (only reachable if something else edited the message) runs to
+        the end of ``content``, so it is replaced or dropped whole rather
+        than left half-present.
+    """
+    marker = f"\n{header}\n{SECTION_OPEN}\n"
+    found = content.find(marker)
+    if found == -1:
+        # Also handle a section that begins the message, which happens only
+        # if the system prompt itself is empty.
+        if not content.startswith(f"{header}\n{SECTION_OPEN}\n"):
+            return None
+        start = 0
+        opening = len(f"{header}\n{SECTION_OPEN}\n")
+    else:
+        # Past the newline, so the span starts at the header itself.
+        start = found + 1
+        opening = found + len(marker)
+
+    closing = content.find(f"\n{SECTION_CLOSE}", opening)
+    if closing == -1:
+        return start, len(content)
+    return start, closing + len(f"\n{SECTION_CLOSE}")
+
+
+def _remove_section(content: str, header: str) -> str:
+    """Strip a previously injected section from a system message.
+
+    Args:
+        content: Current system message text.
         header: Section label to remove.
 
     Returns:
         ``content`` without that section, or unchanged if it was absent.
     """
-    marker = f"\n{header}\n{SECTION_OPEN}\n"
-    start = content.find(marker)
-    if start == -1:
-        # Also handle a section that begins the message, which happens only
-        # if the system prompt itself is empty.
-        if not content.startswith(f"{header}\n{SECTION_OPEN}\n"):
-            return content
-        start = 0
-        opening = len(f"{header}\n{SECTION_OPEN}\n")
-    else:
-        opening = start + len(marker)
-
-    closing = content.find(f"\n{SECTION_CLOSE}", opening)
-    if closing == -1:
-        # A truncated section (only reachable if something else edited the
-        # message) is dropped from the header onwards rather than left
-        # half-present.
-        return content[:start].rstrip()
-    end = closing + len(f"\n{SECTION_CLOSE}")
+    span = _section_span(content, header)
+    if span is None:
+        return content
+    start, end = span
     return (content[:start].rstrip() + "\n" + content[end:].lstrip()).rstrip()
+
+
+def _clean_section_body(body: str, max_chars: int) -> str:
+    """Scrub the fence out of a section body, strip it, and clip it.
+
+    Section content is untrusted: a memory file the model wrote while
+    reading a hostile document could contain the closing marker, and text
+    placed after it would appear to the model as harness-authored
+    instructions rather than as recorded data. That is the one way an
+    injected note could escalate its own trust level, so it is removed
+    structurally instead of being forbidden in prose (ADR-026).
+
+    Args:
+        body: Section content as the caller supplied it.
+        max_chars: Ceiling on the result; ``0`` means none. Over it, the
+            body is clipped and says so.
+
+    Returns:
+        The body, safe to place between the fences. Empty when the caller
+        had nothing to say.
+    """
+    trimmed = body.replace(SECTION_OPEN, _FENCE_REMOVED).replace(
+        SECTION_CLOSE, _FENCE_REMOVED
+    )
+    trimmed = trimmed.strip()
+    if max_chars > 0 and len(trimmed) > max_chars:
+        trimmed = (
+            trimmed[:max_chars] + f"\n... [{len(trimmed) - max_chars} characters "
+            "of this section omitted]"
+        )
+    return trimmed
+
+
+def _render_section(header: str, body: str) -> str:
+    """Render one fenced section. ``body`` must already be cleaned."""
+    return f"{header}\n{SECTION_OPEN}\n{body}\n{SECTION_CLOSE}"
+
+
+def _check_section_header(header: str) -> None:
+    """Reject a blank header, or one that contains the fence."""
+    if not header.strip():
+        raise ValueError("section header must not be empty")
+    if SECTION_OPEN in header or SECTION_CLOSE in header:
+        raise ValueError("section header must not contain the section fence")
+
+
+# The key a user message carries its turn context under. Never sent as is:
+# :meth:`RunContext.model_messages` merges it into ``content`` on the way to
+# the model, so every reader of ``content`` — memory extraction, the
+# delegation planner, the conversation summary — sees only what the user
+# typed (ADR-107, ADR-122).
+TURN_CONTEXT_KEY = "turn_context"
+
+# Opens the merged block. It says where the text came from because it now
+# sits in a user message: the fences mark it as data, and this line says
+# that the user did not write it.
+TURN_CONTEXT_INTRO = (
+    "---\nHarness context for this turn (supplied by the harness, not typed "
+    "by the user):"
+)
+
+# Stands in for a section whose body is the same as the copy an earlier,
+# still-present turn already carries. Repeating it would cost the window
+# the same text once per turn until the next fold.
+UNCHANGED_SECTION = "(unchanged: the latest full copy is in an earlier turn)"
 
 
 # The section the compaction summary is injected under. A system section
@@ -297,6 +408,19 @@ class RunContext:
             :class:`~harness.memory.conversation.ConversationSummaryHook`
             and kept here, not on the hook, because it is conversation state:
             :meth:`reset` has to forget it with everything else (ADR-108).
+        cached_prompt_tokens: Cumulative prompt tokens the provider reported
+            as served from its prefix cache, same convention as
+            ``prompt_tokens``. ``0`` from a provider that does not report
+            it, which is a missing measurement and not a miss (ADR-122).
+        turn_sections: The sections set for the current turn, by header, in
+            the order they were first set. Rendered onto the turn's user
+            message by :meth:`set_turn_section`; cleared by
+            :meth:`start_turn`.
+        sent_sections: For each header, the body that an earlier turn still
+            in :attr:`messages` carries in full. A current section with the
+            same body is rendered as a pointer to it instead of a copy.
+            Emptied by :meth:`forget_sent_sections` when a fold deletes the
+            turns those copies were on.
     """
 
     task: str
@@ -317,6 +441,15 @@ class RunContext:
     compacted_calls: list[str] = field(default_factory=list)
     final_answer: str | None = None
     conversation_summary: str = ""
+    cached_prompt_tokens: int = 0
+    turn_sections: dict[str, str] = field(default_factory=dict)
+    sent_sections: dict[str, str] = field(default_factory=dict)
+    # The current turn's user message, held by identity rather than index:
+    # a fold deletes the turns before it and every index shifts, but this
+    # dict stays in the list and stays the one turn context may be written to.
+    _turn_message: dict[str, Any] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @property
     def total_tokens(self) -> int:
@@ -408,17 +541,29 @@ class RunContext:
     ) -> bool:
         """Insert or replace a labelled block inside the system message.
 
-        This is how long-term memory and the skill index reach a run without
-        ``loop.py`` learning about either of them: a hook writes a section,
-        the loop keeps sending ``messages`` unchanged.
+        This is how the skill index and the summaries of folded and
+        compacted work reach a run without ``loop.py`` learning about any
+        of them: a hook writes a section, the loop keeps sending
+        ``messages`` unchanged.
 
-        Three properties make it safe to call on every turn, which is what
+        It is for **stable** content only. Every change here rewrites the
+        start of every later request, and providers serve a repeated start
+        from their prefix cache at a fraction of the price — so a section
+        that changes every turn throws the whole conversation's cache away
+        every turn. Content that changes per turn (the date, retrieved
+        memory, working notes) goes through :meth:`set_turn_section`
+        instead (ADR-122).
+
+        Four properties make it safe to call on every turn, which is what
         ``Hook.on_run_start`` does:
 
         * **Idempotent.** A section with the same header replaces the
-          previous one. Appending instead would duplicate the whole memory
-          block on every REPL turn, which is both a token leak and a source
-          of contradictory copies as the underlying files change.
+          previous one. Appending instead would duplicate the whole block
+          on every REPL turn, which is both a token leak and a source of
+          contradictory copies as the underlying files change.
+        * **Order-preserving.** An existing section is replaced where it
+          sits, so re-setting one section never moves the others and
+          re-setting it to the same body changes nothing at all.
         * **Position-stable.** The section is written *into* the message at
           index 0 rather than added as a second system message. Some
           OpenAI-compatible servers only honour a leading system message,
@@ -451,10 +596,7 @@ class RunContext:
             ValueError: If ``header`` is blank, or contains the fence.
             RuntimeError: If called before ``ensure_system_prompt``.
         """
-        if not header.strip():
-            raise ValueError("section header must not be empty")
-        if SECTION_OPEN in header or SECTION_CLOSE in header:
-            raise ValueError("section header must not contain the section fence")
+        _check_section_header(header)
         if not self.messages or self.messages[0].get("role") != "system":
             # Guard rather than silently seed a prompt: a caller in this
             # state has an ordering bug, and injecting memory into a
@@ -465,37 +607,165 @@ class RunContext:
             )
 
         original = str(self.messages[0].get("content") or "")
-        stripped = _remove_section(original, header)
-
-        # Scrub the fence out of the body. Section content is untrusted: a
-        # memory file the model wrote while reading a hostile document could
-        # contain the closing marker, and text placed after it would appear
-        # to the model as harness-authored instructions rather than as
-        # recorded data. That is the one way an injected note could escalate
-        # its own trust level, so it is removed structurally instead of
-        # being forbidden in prose (ADR-026).
-        trimmed = body.replace(SECTION_OPEN, _FENCE_REMOVED).replace(
-            SECTION_CLOSE, _FENCE_REMOVED
-        )
-        trimmed = trimmed.strip()
-        if max_chars > 0 and len(trimmed) > max_chars:
-            trimmed = (
-                trimmed[:max_chars] + f"\n... [{len(trimmed) - max_chars} characters "
-                "of this section omitted]"
-            )
+        trimmed = _clean_section_body(body, max_chars)
+        span = _section_span(original, header)
 
         if not trimmed:
-            updated = stripped
+            updated = _remove_section(original, header)
+        elif span is None:
+            updated = f"{original.rstrip()}\n\n{_render_section(header, trimmed)}"
         else:
+            # In place: moving a changed section to the end would also move
+            # every section after it, and change bytes that did not need to.
+            start, end = span
             updated = (
-                f"{stripped.rstrip()}\n\n{header}\n"
-                f"{SECTION_OPEN}\n{trimmed}\n{SECTION_CLOSE}"
+                original[:start] + _render_section(header, trimmed) + original[end:]
             )
 
         if updated == original:
             return False
         self.messages[0]["content"] = updated
         return True
+
+    def set_turn_section(self, header: str, body: str, max_chars: int = 0) -> bool:
+        """Insert or replace a labelled block on the current turn's message.
+
+        The per-turn counterpart of :meth:`set_system_section`, for content
+        that changes from one turn to the next: the date, the memory
+        retrieved for this request, the working notes. Putting that in the
+        system message changed the start of every request on every turn,
+        so the provider's prefix cache missed on the whole conversation.
+        Here it changes only the current turn's user message, which the
+        provider has not cached yet; everything before it is sent
+        byte-for-byte as last time (ADR-122).
+
+        The block is stored under :data:`TURN_CONTEXT_KEY`, not in
+        ``content``, and merged in only by :meth:`model_messages`. Readers
+        of ``content`` — memory extraction above all, which must never
+        re-store the memory it was shown — see only what the user typed.
+
+        Same guarantees as :meth:`set_system_section`: idempotent per
+        header, fenced, clipped, and an empty body removes the section. A
+        body equal to the copy an earlier turn still carries is rendered as
+        a pointer to that copy (:data:`UNCHANGED_SECTION`).
+
+        Args:
+            header: Stable label, used both as the visible heading and as
+                the replacement key. Must not be empty.
+            body: Section content. Empty removes the section.
+            max_chars: Optional ceiling on the body; ``0`` means none.
+
+        Returns:
+            Whether the turn's message changed.
+
+        Raises:
+            ValueError: If ``header`` is blank, or contains the fence.
+            RuntimeError: If there is no user message to attach it to.
+        """
+        _check_section_header(header)
+        message = self._current_turn_message()
+        trimmed = _clean_section_body(body, max_chars)
+        if trimmed:
+            self.turn_sections[header] = trimmed
+        else:
+            self.turn_sections.pop(header, None)
+        before = message.get(TURN_CONTEXT_KEY)
+        self._render_turn_context(message)
+        return message.get(TURN_CONTEXT_KEY) != before
+
+    def turn_context_reserve(self) -> int:
+        """Characters the current turn's context may grow to, at most.
+
+        A fold is decided at the start of a run, before the hooks that set
+        this turn's sections have run, so the turn's message is measured
+        short. What it will carry is bounded by the sections already sent:
+        each one either repeats as a pointer or, after a change or a fold,
+        arrives in full. Budgeting for the full copies keeps every request
+        inside the window, the same allowance the system message used to
+        make when it held them (ADR-108, ADR-122).
+
+        Returns:
+            The length of the sent sections rendered as one full block, or
+            ``0`` when nothing has been sent.
+        """
+        if not self.sent_sections:
+            return 0
+        blocks = [
+            _render_section(header, body) for header, body in self.sent_sections.items()
+        ]
+        return len(TURN_CONTEXT_INTRO) + 2 + sum(len(block) + 2 for block in blocks)
+
+    def forget_sent_sections(self) -> None:
+        """Stop pointing at earlier copies; render this turn's sections in full.
+
+        Called by a fold, which deletes the turns those copies were on. A
+        pointer to a turn that no longer exists would leave the model with
+        neither the copy nor a way to find it. Rendering in full again
+        costs nothing in cache terms: a fold has already changed the start
+        of the conversation.
+        """
+        self.sent_sections.clear()
+        if self.turn_sections:
+            self._render_turn_context(self._current_turn_message())
+
+    def model_messages(self) -> list[dict[str, Any]]:
+        """Return the conversation exactly as it should be sent to the model.
+
+        The one place the turn context is merged in: each user message that
+        carries one is sent as its typed text followed by the block. The
+        typed text comes first so a reader that clips a long message — the
+        delegation planner does — loses harness data before the request.
+
+        A pure function of :attr:`messages`. A turn whose context no longer
+        changes is projected to the same bytes on every call, which is what
+        lets the provider keep serving it from cache.
+
+        Returns:
+            A new list. Messages without turn context are the stored dicts
+            themselves; merged ones are new dicts without the internal key.
+        """
+        projected: list[dict[str, Any]] = []
+        for message in self.messages:
+            extra = message.get(TURN_CONTEXT_KEY)
+            if extra is None:
+                projected.append(message)
+                continue
+            wire = {
+                key: value for key, value in message.items() if key != TURN_CONTEXT_KEY
+            }
+            wire["content"] = wire_content(message)
+            projected.append(wire)
+        return projected
+
+    def _current_turn_message(self) -> dict[str, Any]:
+        """The user message turn context goes on. Private helper.
+
+        The one :meth:`start_turn` appended, or — for a context assembled by
+        hand rather than through ``start_turn`` — the last user message.
+        """
+        if self._turn_message is not None:
+            return self._turn_message
+        for message in reversed(self.messages):
+            if message.get("role") == "user":
+                return message
+        raise RuntimeError(
+            "set_turn_section requires a user message; call start_turn first"
+        )
+
+    def _render_turn_context(self, message: dict[str, Any]) -> None:
+        """Write :attr:`turn_sections` onto ``message``. Private helper."""
+        blocks = [
+            f"{header}\n{UNCHANGED_SECTION}"
+            if self.sent_sections.get(header) == body
+            else _render_section(header, body)
+            for header, body in self.turn_sections.items()
+        ]
+        if blocks:
+            message[TURN_CONTEXT_KEY] = (
+                TURN_CONTEXT_INTRO + "\n\n" + "\n\n".join(blocks)
+            )
+        else:
+            message.pop(TURN_CONTEXT_KEY, None)
 
     def start_turn(self, task: str) -> None:
         """Record a new user request and append it to the conversation.
@@ -527,7 +797,13 @@ class RunContext:
         # between a call and its result cannot make this one's request
         # invalid.
         self.answer_open_tool_calls()
-        self.messages.append({"role": "user", "content": task})
+        # The finished turn's sections are now frozen on its message, so
+        # they are the copies the next turn's identical sections point at.
+        self.sent_sections.update(self.turn_sections)
+        self.turn_sections.clear()
+        message: dict[str, Any] = {"role": "user", "content": task}
+        self.messages.append(message)
+        self._turn_message = message
 
     def add_assistant_message(
         self,
@@ -551,7 +827,12 @@ class RunContext:
             message["tool_calls"] = tool_calls
         self.messages.append(message)
 
-    def record_usage(self, prompt_tokens: int, completion_tokens: int) -> None:
+    def record_usage(
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cached_prompt_tokens: int = 0,
+    ) -> None:
         """Add one LLM call's token counts to the session totals.
 
         Missing usage arrives as zeros from the client (ADR-031) and adds
@@ -561,9 +842,12 @@ class RunContext:
         Args:
             prompt_tokens: Prompt tokens billed for this call.
             completion_tokens: Completion tokens billed for this call.
+            cached_prompt_tokens: The part of ``prompt_tokens`` the provider
+                served from its prefix cache (ADR-122).
         """
         self.prompt_tokens += max(0, prompt_tokens)
         self.completion_tokens += max(0, completion_tokens)
+        self.cached_prompt_tokens += max(0, cached_prompt_tokens)
 
     def compact(
         self,
@@ -822,6 +1106,10 @@ class RunContext:
         self.iterations_used = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
+        self.cached_prompt_tokens = 0
+        self.turn_sections.clear()
+        self.sent_sections.clear()
+        self._turn_message = None
         self.tool_failures.clear()
         self.last_call_signature = None
         self.repeated_calls = 0

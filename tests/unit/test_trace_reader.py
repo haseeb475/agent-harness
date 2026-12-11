@@ -142,6 +142,28 @@ def test_a_run_renders_with_its_totals_and_time_split(tmp_path: Path) -> None:
     assert "model" in rendered and "tools" in rendered and "harness" in rendered
 
 
+def test_cached_prompt_tokens_travel_from_the_loop_to_the_replay(
+    tmp_path: Path,
+) -> None:
+    """Through the real loop, span, file and reader, not a hand-built record.
+
+    The number exists to show a stable prompt prefix paying off, so the path
+    a person reads it from is the one worth pinning (ADR-122).
+    """
+    first = call("lookup", key="a", prompt_tokens=1_000, completion_tokens=10)
+    first.cached_prompt_tokens = 0
+    second = text("done", prompt_tokens=1_100, completion_tokens=15)
+    second.cached_prompt_tokens = 1_024
+    traces = _trace(tmp_path, [first, second])
+
+    run = load_trace(find_trace(traces, "last"))
+    rendered = render_run(run)
+
+    assert run.signals.cached_prompt_tokens == 1_024
+    assert "2,100 in, 1,024 of them cached" in rendered
+    assert "(1,024 cached)" in rendered
+
+
 # --- diagnosis --------------------------------------------------------------
 
 

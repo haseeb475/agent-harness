@@ -68,6 +68,11 @@ class LLMResponse:
             ``0`` when the server omitted usage — a missing measurement,
             not a free call (ADR-031). We do not invent a substitute.
         completion_tokens: Tokens in the reply, same convention.
+        cached_prompt_tokens: The part of ``prompt_tokens`` the provider
+            served from its prefix cache, same convention: ``0`` when the
+            server did not say, which is not the same as a miss. Read so a
+            change to how the prompt is assembled can be shown to pay off
+            rather than assumed to (ADR-122).
         finish_reason: Why the endpoint stopped generating — ``stop``,
             ``tool_calls``, ``length``, or whatever else it sends. ``None``
             when it sent none, which some OpenAI-compatible servers do.
@@ -86,6 +91,7 @@ class LLMResponse:
     tool_calls: list[ToolCall] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_prompt_tokens: int = 0
     finish_reason: str | None = None
 
     @property

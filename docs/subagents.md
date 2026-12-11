@@ -811,7 +811,7 @@ decisions, both deliberate:
   would be changing what later sessions believe, on the strength of a
   sub-task it will not remember having done.
 - `MemoryHook` and `SkillsHook` are **not** installed on a child. The memory
-  hook injects the user's remembered facts into the system message on every
+  hook injects the user's remembered facts into the prompt on every
   run; doing that for a child would push parent-private context across the
   isolation boundary and spend exactly the tokens delegation exists to save.
   A researcher that needs a stored fact can search for it; it is not handed

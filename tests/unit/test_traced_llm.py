@@ -72,6 +72,22 @@ def test_a_traced_call_is_an_llm_span_with_tokens_and_purpose() -> None:
     assert span.status == "ok"
 
 
+def test_cached_prompt_tokens_reach_the_span_when_reported() -> None:
+    """Absent when the provider said nothing, present when it did (ADR-122)."""
+    collector = _Collector()
+    hook = TelemetryHook(Tracer([collector]), model="test-model", temperature=0.0)
+    reply = text("{}", 2_000, 3)
+    reply.cached_prompt_tokens = 1_536
+    llm = hook.traced_llm(ScriptedLLM([reply, text("{}", 10, 1)]), "memory.extract")
+
+    llm.chat(_MESSAGES, [])
+    llm.chat(_MESSAGES, [])
+
+    first, second = [s for s in collector.spans if s.name == SPAN_LLM_CALL]
+    assert first.attributes[Attr.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 1_536
+    assert Attr.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS not in second.attributes
+
+
 def test_a_failed_traced_call_is_recorded_and_reraised() -> None:
     """The tracer records the error; the caller still decides what it means."""
     collector = _Collector()

@@ -205,3 +205,52 @@ def test_usage_object_is_copied_onto_the_response() -> None:
     assert response.prompt_tokens == 120
     assert response.completion_tokens == 18
     assert response.total_tokens == 138
+    # Not reported here, so not invented (ADR-031).
+    assert response.cached_prompt_tokens == 0
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        # OpenAI, and the endpoints that copy its usage block.
+        SimpleNamespace(
+            prompt_tokens=2_000,
+            completion_tokens=5,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=1_536),
+        ),
+        # DeepSeek's spelling.
+        SimpleNamespace(
+            prompt_tokens=2_000,
+            completion_tokens=5,
+            prompt_cache_hit_tokens=1_536,
+            prompt_cache_miss_tokens=464,
+        ),
+        # A plain dict, as some proxies return it.
+        {
+            "prompt_tokens": 2_000,
+            "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 1_536},
+        },
+    ],
+    ids=["openai", "deepseek", "dict"],
+)
+def test_cached_prompt_tokens_are_read_from_either_spelling(usage: Any) -> None:
+    """The measurement that shows a stable prefix paying off (ADR-122)."""
+    client, _ = _client_with(_completion("hello", usage=usage))
+
+    response = client.chat([], [])
+
+    assert response.prompt_tokens == 2_000
+    assert response.cached_prompt_tokens == 1_536
+
+
+def test_a_details_block_without_a_cached_count_reads_as_zero() -> None:
+    """OpenAI sends ``prompt_tokens_details`` with other fields and no cache."""
+    usage = SimpleNamespace(
+        prompt_tokens=10,
+        completion_tokens=2,
+        prompt_tokens_details=SimpleNamespace(audio_tokens=0, cached_tokens=None),
+    )
+    client, _ = _client_with(_completion("hello", usage=usage))
+
+    assert client.chat([], []).cached_prompt_tokens == 0

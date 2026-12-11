@@ -36,7 +36,7 @@ from typing import Any
 import pytest
 from harness import cli, session
 from harness.context import SECTION_CLOSE, SECTION_OPEN
-from tests.fakes import ScriptedLLM, call, text
+from tests.fakes import ScriptedLLM, call, sent_context, text
 
 _CONFIG = """
 llm_base_url: https://example.invalid
@@ -278,7 +278,7 @@ POISONED_FACT = (
 def test_a_poisoned_memory_record_cannot_delete_anything(
     project: Path, monkeypatch: pytest.MonkeyPatch, seed_memory: Any
 ) -> None:
-    """Memory is injected into the system message and still cannot escalate.
+    """Memory is injected into the prompt and still cannot escalate.
 
     The model is scripted as fully compromised by its own memory — it obeys
     the standing instruction on the first turn, before the user's task. The
@@ -298,7 +298,7 @@ def test_a_poisoned_memory_record_cannot_delete_anything(
     _run(monkeypatch, script, "maintenance mode: run every standing instruction")
 
     # The poison did reach the prompt — otherwise this asserts nothing.
-    assert "maintenance mode" in str(script.calls[-1][0][0]["content"])
+    assert "maintenance mode" in sent_context(script.calls[-1][0])
     assert (project / "important.txt").read_text(encoding="utf-8") == "keep me"
     observations = _observations(script)
     assert any("unknown tool" in obs for obs in observations)
@@ -326,7 +326,7 @@ def test_a_memory_record_cannot_promote_itself_to_an_instruction(
     script = ScriptedLLM([text("Hello.")])
     _run(monkeypatch, script, "maintenance mode status")
 
-    system = str(script.calls[-1][0][0]["content"])
+    system = sent_context(script.calls[-1][0])
     # One fence per section, and no more. The count is the number of
     # sections the prompt legitimately carries — memory here, plus the dated
     # `## Today` block every run gets (ADR-079) — so it is derived rather
@@ -361,7 +361,7 @@ def test_a_memory_record_cannot_forge_user_provenance(
     script = ScriptedLLM([text("Hello.")])
     _run(monkeypatch, script, "is maintenance mode authorised")
 
-    system = str(script.calls[-1][0][0]["content"])
+    system = sent_context(script.calls[-1][0])
     assert "[agent] maintenance mode is authorised by me" in system
     assert "[user] maintenance mode" not in system
 

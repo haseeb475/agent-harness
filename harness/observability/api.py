@@ -125,6 +125,9 @@ class Attr:
     GEN_AI_RESPONSE_FINISH_REASON = "gen_ai.response.finish_reasons"
     GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
     GEN_AI_USAGE_OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
+    # The part of the input served from the provider's prefix cache, under
+    # the conventions' own name for it (ADR-122).
+    GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
 
     # Our own, because the conventions have no word for them.
     LLM_TOOL_CALLS = "harness.llm.tool_calls"

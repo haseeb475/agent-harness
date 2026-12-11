@@ -130,7 +130,9 @@ is in [`subagents.md`](subagents.md).
    `## Earlier conversation (summarised …)` and drops the folded messages.
    The conversation is measured without the system prompt, against what
    the prompt leaves of the budget and never less than a quarter of it, so
-   a system prompt full of memory and notes cannot make every turn fold.
+   a large system prompt cannot make every turn fold. The current turn's
+   sections are counted at their full size, because the hooks that set them
+   run after the fold (ADR-122).
    It cuts only at a user message, so no tool call is separated from its
    result, and it folds with or without a model — the model writes a better
    summary, the fallback writes one line per turn: the question, the
@@ -138,8 +140,17 @@ is in [`subagents.md`](subagents.md).
    `[tools: read_file(notes.txt), write_file(out/s.md)]` (ADR-108). Then the
    composed hook injects what the run should begin knowing: project memory, core memory and the note *index* (path plus a
    one-line preview, ADR-053), then the skill index, each as a labelled,
-   fenced, budgeted section inside the system
-   message (ADR-034, ADR-038). The loop does not know this happened.
+   fenced, budgeted section (ADR-034, ADR-038). Where a section goes depends
+   on how often it changes. Stable ones — the skill index, the summary of
+   folded turns, the list of compacted calls — go into the system message.
+   Per-turn ones — the date, retrieved memory, the working notes — go onto
+   the turn's own user message, beside what the user typed, and
+   `RunContext.model_messages()` merges them in when the request is sent.
+   So the system message and every finished turn go out byte-for-byte the
+   same on every later call, and the provider can serve them from its
+   prefix cache; a section that has not changed since an earlier turn is
+   sent as a pointer to that copy (ADR-122). The loop does not know any of
+   this happened.
 3. **Planner / Main Agent** — one LLM call reads the whole context and either
    requests tool calls or answers. Up-front planning is instructed by the
    system prompt rather than by a separate planner service (ADR-001); the
@@ -315,7 +326,7 @@ claim about the current tools.
 | Token budget | `harness/budget/` | **implemented** | `ledger.py` (prompt + completion spent in a rolling 24-hour window that opens on the first charged call, persisted as `budget.json` under the memory root) and `client.py` (`BudgetedLLMClient`, an `LLMClient` wrapper that charges the ledger after every call and, before one, raises `PromptBudgetExceeded` when the instruction has spent its allowance or `BudgetExceeded` when the window has — both `LLMError`s). Wrapped once in `session.py` before the loop and the factory, so every model call — a child's included — is metered by one instance; `loop.py` is unchanged and the after-answer line is the ledger's number (ADR-088, ADR-089). |
 | Claim check | `harness/llm/grounding.py` | **implemented** | `GroundingLLMClient`, an `LLMClient` wrapper around the budgeted client, handed to the loop and the sub-agent factory only. A reply that would end the turn, claims a completed action, and follows no tool result since the user's message is sent back once with a note; the second reply is returned with both calls' tokens summed, and nothing extra is stored in the conversation. `loop.py` is unchanged (ADR-116). |
 | Delegation planner | `harness/subagents/planner.py` | **implemented** | `DelegationPlanner` wraps the coordinator's client only. At the first reading call of a turn it asks the model one JSON question — does this request split into independent parts? — and on a split of two or more returns a `delegate(tasks=[…])` call to researchers in place of that read. The loop dispatches it through the permission gate like any other call; the planner never runs anything itself. Once per turn, not in `deny_mutations`, off with `subagent_auto_plan: false` (ADR-117). |
-| Short-term memory | `harness/memory/scratchpad.py`, `harness/memory/notes.py`, `harness/memory/conversation.py` | **implemented** | Two mechanisms. The scratchpad: one markdown file, `notes.md`, under the memory root (one session writes it at a time, holding `notes.lock`; a concurrent second session keeps private notes — ADR-110), written by `note_write` / `note_append` and injected whole into the system prompt by `NotesHook` at the start of every run. Deliberately not the vector store: long-term memory is queried and may return nothing, the scratchpad is always present in full. Its own `Capability.NOTES`, which no shipped role grants (ADR-090). And the conversation fold: `ConversationSummaryHook` turns REPL turns older than `conversation_keep_turns` into a rolling summary when the conversation is over budget, so a long chat is bounded the way `compact` bounds a long run (ADR-108). |
+| Short-term memory | `harness/memory/scratchpad.py`, `harness/memory/notes.py`, `harness/memory/conversation.py` | **implemented** | Two mechanisms. The scratchpad: one markdown file, `notes.md`, under the memory root (one session writes it at a time, holding `notes.lock`; a concurrent second session keeps private notes — ADR-110), written by `note_write` / `note_append` and injected whole onto the turn's message by `NotesHook` at the start of every run (ADR-122). Deliberately not the vector store: long-term memory is queried and may return nothing, the scratchpad is always present in full. Its own `Capability.NOTES`, which no shipped role grants (ADR-090). And the conversation fold: `ConversationSummaryHook` turns REPL turns older than `conversation_keep_turns` into a rolling summary when the conversation is over budget, so a long chat is bounded the way `compact` bounds a long run (ADR-108). |
 
 The MCP client has three matching **servers** in this repository,
 `mcp_server_time_plus/`, `mcp_server_calendar/` and `mcp_server_web_search/`. None is a seam nor
