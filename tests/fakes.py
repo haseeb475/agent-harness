@@ -30,6 +30,34 @@ from mcp.types import Tool as RemoteToolDefinition
 from mcp.types import ToolAnnotations
 
 
+def sent_context(messages: list[dict[str, Any]]) -> str:
+    """Return the harness-supplied context of one request, as the model saw it.
+
+    Stable context lives in the system message; per-turn context — the
+    date, retrieved memory, working notes — rides on the turn's user
+    message (ADR-122). "Did the model see X" is a question about both, so
+    this joins the system message with the latest user message.
+
+    Args:
+        messages: One recorded request, or ``RunContext.model_messages()``.
+
+    Returns:
+        The system message's text and the latest user message's text.
+    """
+    system = ""
+    if messages and messages[0].get("role") == "system":
+        system = str(messages[0].get("content") or "")
+    latest = next(
+        (
+            str(message.get("content") or "")
+            for message in reversed(messages)
+            if message.get("role") == "user"
+        ),
+        "",
+    )
+    return f"{system}\n\n{latest}"
+
+
 @dataclass
 class ScriptedLLM:
     """An ``LLMClient`` that replays a fixed list of responses.

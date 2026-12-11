@@ -24,6 +24,7 @@ from typing import Any
 from harness.context import RunContext
 from harness.memory.hook import MEMORY_SECTION_HEADER, MemoryHook
 from harness.memory.qdrant_store import QdrantMemoryStore
+from tests.fakes import sent_context
 
 
 def _hook(
@@ -43,12 +44,12 @@ def _hook(
 
 
 def _inject(hook: MemoryHook, task: str) -> str:
-    """Run ``on_run_start`` for ``task`` and return the system prompt."""
+    """Run ``on_run_start`` for ``task`` and return the context it sends."""
     context = RunContext(task="")
     context.ensure_system_prompt("SYSTEM")
     context.start_turn(task)
     hook.on_run_start(context)
-    return str(context.messages[0]["content"])
+    return sent_context(context.model_messages())
 
 
 # --- retrieval drives the injection ----------------------------------------
@@ -242,7 +243,9 @@ def test_a_second_turn_replaces_the_first_turn_s_facts(
     hook.on_run_start(context)
     context.start_turn("which fruit is preferred")
     hook.on_run_start(context)
-    prompt = str(context.messages[0]["content"])
+    # The turn being answered: the first turn keeps the facts it was asked
+    # with, frozen on its own message so the cached prefix stays (ADR-122).
+    prompt = sent_context(context.model_messages())
 
     assert "apricots" in prompt
     assert "docker compose" not in prompt
@@ -310,7 +313,7 @@ def test_a_vague_follow_up_still_retrieves_what_the_conversation_is_about(
 
     hook.on_run_start(context)
 
-    assert "User edits Python code in Neovim" in str(context.messages[0]["content"])
+    assert "User edits Python code in Neovim" in sent_context(context.model_messages())
 
 
 def test_the_current_question_alone_decides_on_the_first_turn(

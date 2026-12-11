@@ -13,7 +13,7 @@ import pytest
 from harness import cli, session
 from harness.config import load_settings
 from harness.memory.scratchpad import NOTES_SECTION_HEADER, SCRATCHPAD_FILENAME
-from tests.fakes import ScriptedLLM, call, text
+from tests.fakes import ScriptedLLM, call, sent_context, text
 
 _CONFIG = """
 llm_base_url: https://example.invalid
@@ -73,9 +73,16 @@ def feed(monkeypatch: pytest.MonkeyPatch, lines: list[str]) -> None:
 
 
 def system_prompt(script: ScriptedLLM) -> str:
-    """Return the system message from the last request the model got."""
+    """Return the context the last request carried: system and user messages.
+
+    Every user message, not only the latest: notes written during a turn
+    stay in full on that turn's message, and a later turn whose notes did
+    not change carries a pointer to that copy instead of repeating it
+    (ADR-122).
+    """
     messages, _ = script.calls[-1]
-    return str(messages[0]["content"])
+    users = [str(m.get("content") or "") for m in messages if m.get("role") == "user"]
+    return "\n\n".join([sent_context(messages), *users])
 
 
 def tool_names(script: ScriptedLLM) -> set[str]:
@@ -189,7 +196,7 @@ def test_a_note_written_mid_run_reaches_the_very_next_request(
 
     # The request *after* the note — still inside the same run — carries it.
     messages, _ = script.calls[1]
-    assert "f2.md still to do" in str(messages[0]["content"])
+    assert "f2.md still to do" in sent_context(messages)
 
 
 def test_a_one_shot_run_does_not_inherit_the_last_ones_notes(

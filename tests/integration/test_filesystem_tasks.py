@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from harness import cli, session
 from harness.prompts import DATE_SECTION_HEADER
-from tests.fakes import ScriptedLLM, call, text
+from tests.fakes import ScriptedLLM, call, sent_context, text
 
 # Minimal config the harness will actually load. Written per test into a
 # temporary working directory so no test depends on the repository's own
@@ -272,14 +272,14 @@ def test_the_prompt_tells_the_model_what_day_it_is(
     and the seven days after it.
 
     Asserted on what was *sent* rather than on the constant, because the
-    section is set per task through ``set_system_section`` — a wiring
+    section is set per task through ``set_turn_section`` — a wiring
     mistake would leave the constant perfect and the prompt empty.
     """
     script = ScriptedLLM([text("Noted.")])
     _run(monkeypatch, script, "what day is it?")
 
     messages, _tools = script.calls[-1]
-    system = messages[0]["content"]
+    system = sent_context(messages)
     # The fixture's config.yaml does not set `timezone`, so the harness
     # default applies. Asserting against that default rather than against
     # Europe/Berlin keeps this test about the wiring rather than about which

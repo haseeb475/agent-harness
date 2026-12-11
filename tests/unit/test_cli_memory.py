@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from harness import cli, session
 from harness.memory import HashingEmbedder, QdrantMemoryStore, SessionLog
-from tests.fakes import ScriptedLLM, text
+from tests.fakes import ScriptedLLM, sent_context, text
 
 # Memory beside the workspace, as the container ships it.
 _CONFIG = """
@@ -133,7 +133,7 @@ def test_a_remembered_fact_reaches_the_next_turn(
 
     cli.main([])
 
-    system = str(llm.calls[-1][0][0]["content"])
+    system = sent_context(llm.calls[-1][0])
     assert "answer in German" in system
 
 

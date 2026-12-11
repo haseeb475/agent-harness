@@ -264,8 +264,9 @@ Rules:
 
 
 # The header for the dated section the REPL refreshes before every task. It
-# goes through ``RunContext.set_system_section`` like memory and skills do,
-# so it is replaced rather than appended and cannot accumulate.
+# goes through ``RunContext.set_turn_section`` like memory and the working
+# notes do: it changes from day to day, and a changing system message would
+# cost the provider's prefix cache on every turn (ADR-122).
 DATE_SECTION_HEADER = "## Today"
 
 # Seven, because a weekday name with no date almost always means the coming

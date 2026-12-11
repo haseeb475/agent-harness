@@ -24,7 +24,7 @@ import pytest
 from harness import cli, session
 from harness.context import message_chars
 from harness.memory.conversation import CONVERSATION_SECTION_HEADER
-from tests.fakes import ScriptedLLM, call, text
+from tests.fakes import ScriptedLLM, call, sent_context, text
 
 _CONFIG = """
 llm_base_url: https://example.invalid
@@ -72,7 +72,7 @@ def _first_system_prompt(script: ScriptedLLM) -> str:
     extraction call, which carries its own two-message prompt.
     """
     messages, _ = script.calls[0]
-    return str(messages[0]["content"])
+    return sent_context(messages)
 
 
 def test_a_stated_fact_is_remembered_without_any_memory_tool_call(

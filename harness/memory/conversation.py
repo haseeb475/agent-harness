@@ -154,13 +154,18 @@ class ConversationSummaryHook(NoOpHook):
         :data:`MIN_CONVERSATION_FRACTION` of it. Measuring the whole message
         list instead would count text folding cannot remove, and fold on
         every turn once the system prompt alone filled the budget.
+
+        The current turn's context is counted at its largest: the hooks
+        that set it run after this one, so the message is measured before
+        it carries what it will send (ADR-122).
         """
         system = message_chars(context.messages[:1])
         budget = max(
             self._max_chars - system,
             int(self._max_chars * MIN_CONVERSATION_FRACTION),
         )
-        return message_chars(context.messages[1:]) > budget
+        conversation = message_chars(context.messages[1:])
+        return conversation + context.turn_context_reserve() > budget
 
     def _fold(self, context: RunContext, keep: int) -> int:
         """Fold every turn older than the last ``keep + 1`` into the summary.
@@ -189,6 +194,10 @@ class ConversationSummaryHook(NoOpHook):
             CONVERSATION_SECTION_HEADER, summary, self._summary_max
         )
         del context.messages[1:cut]
+        # The deleted turns may have held the full copies this turn's
+        # sections point at. A fold has already rewritten the start of the
+        # conversation, so rendering them in full again costs no cache.
+        context.forget_sent_sections()
         return len(users) - (keep + 1)
 
     def _summarise(self, previous: str, old: list[dict[str, Any]]) -> str:

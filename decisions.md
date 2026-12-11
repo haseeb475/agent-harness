@@ -6654,3 +6654,73 @@ Copy this block for a new record.
   `parallel_tool_calls` is already handled by the one-time retry without the
   flag. `tests/unit/test_config.py` pins the defaults for every provider,
   the `custom` rule, and the legacy aliases.
+
+## ADR-122: The system prompt is a stable prefix; per-turn context rides on the turn's message
+
+- **Date:** 2026-12-11
+- **Status:** Proposed — to be discussed before merge (AGENTS.md). Amends
+  ADR-034 and ADR-038 (where injected sections live), ADR-079 (the date),
+  ADR-105 (notes refreshed mid-run) and ADR-108 (the fold's measurement).
+- **Context:** OpenAI, DeepSeek, Gemini, Groq and OpenRouter all serve a
+  request's start from a prefix cache when it repeats the previous request,
+  automatically and at a fraction of the input price. The harness threw that
+  away on every turn. `set_system_section` removed a changed section and
+  appended it at the end of system message 0, and three sections change all
+  the time: the date (every turn, and it moved to the end each time), the
+  memory retrieved for the current question (every turn), and the working
+  notes (whenever the model writes one, including partway through a run).
+  Because the system message is the first thing in every request, each
+  change was a cache miss on the whole conversation. DeepSeek's open-source
+  agent harness (`dsh`, 2026-08) names the opposite rule: once a prompt has
+  been sent, append to it, and rebuild it only after compaction.
+- **Decision:**
+  - System message 0 holds only content that changes at events which
+    already rewrite history: the base prompt, the skill index, the summary
+    of folded turns (ADR-108) and the list of compacted calls (ADR-090).
+    `set_system_section` now replaces a section where it sits, so re-setting
+    one never moves the others.
+  - Per-turn content goes through the new `RunContext.set_turn_section`,
+    which stores it on the **current turn's user message** under a
+    harness-only key, `turn_context`. `RunContext.model_messages()` merges it
+    in at send time (typed text first, then the fenced block, introduced as
+    harness data the user did not type), and the loop sends that projection.
+    Only the current turn's message ever changes; every earlier message goes
+    out as the same bytes as last time.
+  - A section whose body equals the copy an earlier, still-present turn
+    carries is sent as a one-line pointer to it. A fold deletes turns, so it
+    calls `forget_sent_sections()` and the current turn carries full copies
+    again. The fold also counts the current turn's sections at full size
+    (`turn_context_reserve()`), because the hooks that set them run after it.
+  - Cached tokens are measured, not assumed: `LLMResponse.cached_prompt_tokens`
+    reads `prompt_tokens_details.cached_tokens` or DeepSeek's
+    `prompt_cache_hit_tokens`, the spans carry
+    `gen_ai.usage.cache_read.input_tokens`, and the per-turn line and
+    `/trace` show it. It is a span attribute, not a metric, so the frozen
+    metric list (ADR-081) is unchanged. The budget still counts every prompt
+    token at full weight.
+  - Alternatives rejected: a second system message after the history (some
+    OpenAI-compatible servers honour only a leading one, which is why
+    `ensure_system_prompt` pins index 0); writing the block straight into
+    the user message's `content` (memory extraction, the delegation planner
+    and the conversation summary all read `content`, and extraction would
+    re-store injected memory as something the user said — a poisoned record
+    promoting itself, which ADR-062 closed for tags); ordering system
+    sections by volatility (any change in the system message still
+    invalidates everything after it, the whole conversation included).
+- **Consequences:**
+  - The system message and every finished turn are a cacheable prefix.
+    `tests/integration/test_prompt_prefix.py` pins it on what was sent: the
+    system message is identical across turns and a note written mid-run, and
+    each turn's last request starts every later one. All four of its tests
+    fail on the previous design.
+  - Memory now arrives in a user-role message rather than the system role.
+    It is still fenced, labelled as data and scrubbed of the fence, and the
+    block says the user did not type it; the defences that hold remain the
+    structural ones (ADR-026). Memory extraction reads `context.task`, so it
+    cannot see the block.
+  - Earlier turns keep the memory they were answered with until a fold
+    removes them. The model can read a superseded fact in history; the
+    current turn's copy is the latest. The pointer keeps an unchanged
+    section from being paid for once per turn.
+  - A provider that does not report cached tokens shows nothing rather than
+    zero; the saving is still there, only unmeasured.
