@@ -123,7 +123,10 @@ HISTORY_MAX_ENTRIES = 1000
 
 
 def _usage_line(
-    turn_prompt: int, turn_completion: int, session_total: int
+    turn_prompt: int,
+    turn_completion: int,
+    session_total: int,
+    turn_cached: int = 0,
 ) -> str | None:
     """Return a trace line for this turn's token usage, or ``None``.
 
@@ -135,15 +138,19 @@ def _usage_line(
         turn_prompt: Prompt tokens billed for this turn.
         turn_completion: Completion tokens billed for this turn.
         session_total: Cumulative prompt plus completion for the session.
+        turn_cached: The part of ``turn_prompt`` served from the provider's
+            prefix cache. Shown only when the provider reported some, so a
+            provider without the field does not read as all misses.
 
     Returns:
         A single indented line, or ``None`` when the endpoint reported nothing.
     """
     if turn_prompt <= 0 and turn_completion <= 0:
         return None
+    cached = f" ({turn_cached:,} cached)" if turn_cached > 0 else ""
     return (
-        f"  tokens: {turn_prompt:,} prompt + {turn_completion:,} completion "
-        f"(session {session_total:,})"
+        f"  tokens: {turn_prompt:,} prompt{cached} + {turn_completion:,} "
+        f"completion (session {session_total:,})"
     )
 
 
@@ -452,14 +459,16 @@ class Repl(HarnessSession):
         if self._budget is not None:
             self._budget.start_prompt()
         self._context.ensure_system_prompt(AGENT_SYSTEM_PROMPT)
+        self._context.start_turn(task)
         # Refreshed per task, not once per session. A REPL left open over
         # midnight would otherwise keep telling the model it is yesterday,
-        # and "tomorrow" would quietly mean today (ADR-079).
-        self._context.set_system_section(
+        # and "tomorrow" would quietly mean today (ADR-079). On the turn's
+        # own message, after ``start_turn``, so a new day does not rewrite
+        # the cached start of the conversation (ADR-122).
+        self._context.set_turn_section(
             DATE_SECTION_HEADER,
             today_section(datetime.now(ZoneInfo(self._settings.timezone))),
         )
-        self._context.start_turn(task)
         # Deliberately no `self._active_skills.reset()` here. A skill's body
         # stays in the conversation after the turn that read it, and the
         # model keeps following it, so the restriction has to stay with it.
@@ -467,6 +476,7 @@ class Repl(HarnessSession):
         # way out is /reset, which clears both together (ADR-082).
         prompt_before = self._context.prompt_tokens
         completion_before = self._context.completion_tokens
+        cached_before = self._context.cached_prompt_tokens
         try:
             # The answer is printed by ConsoleTraceHook at run end, before
             # run-end memory work, so the return value is not needed here.
@@ -517,6 +527,7 @@ class Repl(HarnessSession):
                 self._context.prompt_tokens - prompt_before,
                 self._context.completion_tokens - completion_before,
                 self._context.total_tokens,
+                self._context.cached_prompt_tokens - cached_before,
             )
             if usage is not None:
                 print(usage)

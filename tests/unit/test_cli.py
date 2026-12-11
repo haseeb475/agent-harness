@@ -207,6 +207,22 @@ def test_token_usage_is_shown_after_the_answer(
     assert "120 prompt" in out
     assert "18 completion" in out
     assert "session 138" in out
+    # Nothing about the cache from a provider that did not report it: a
+    # missing count is not a miss (ADR-031, ADR-122).
+    assert "cached" not in out
+
+
+def test_cached_prompt_tokens_are_shown_when_reported(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The figure that shows a stable prefix paying off (ADR-122)."""
+    reply = text("done", prompt_tokens=1_200, completion_tokens=18)
+    reply.cached_prompt_tokens = 1_024
+    _install(monkeypatch, ScriptedLLM([reply]))
+
+    cli.main(["hi"])
+
+    assert "1,200 prompt (1,024 cached)" in capsys.readouterr().out
 
 
 # --- CLI usability pins ---------------------------------------------------

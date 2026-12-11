@@ -5,12 +5,14 @@ vector store at all — they are the short-term half of memory (ADR-090), and
 sharing a module with the long-term tools is how the two would start sharing
 assumptions.
 
-The injection is the important half. The notes are pushed into the system
-prompt at the start of every run through the same
-:meth:`~harness.context.RunContext.set_system_section` seam memory and skills
-use, so the model never has to *ask* for its own state — which matters,
-because a model that has to remember to check its notes has the problem the
-notes were supposed to solve.
+The injection is the important half. The notes are pushed onto the turn's
+message at the start of every run through the same
+:meth:`~harness.context.RunContext.set_turn_section` seam memory uses, so
+the model never has to *ask* for its own state — which matters, because a
+model that has to remember to check its notes has the problem the notes were
+supposed to solve. Not into the system prompt: notes change while the agent
+works, and a changing system prompt costs the provider's prefix cache on
+every turn (ADR-122).
 """
 
 from pathlib import Path
@@ -26,7 +28,7 @@ from harness.tools.base import DEFAULT_MAX_OUTPUT_CHARS, Tool, ToolOutcome, Tool
 
 
 class NotesHook:
-    """Put the current notes into the system prompt before every run.
+    """Put the current notes on the turn's message before every run.
 
     Implements :class:`~harness.hooks.Hook` structurally. Injection happens
     in ``on_run_start`` rather than once per session because the notes change
@@ -39,24 +41,32 @@ class NotesHook:
         scratchpad: The notes to inject.
         """
         self._scratchpad = scratchpad
-        # What is currently in the system prompt, so an unchanged file is
+        # What is currently on the turn's message, so an unchanged file is
         # not rewritten on every request.
         self._injected: str | None = None
 
     def on_run_start(self, context: RunContext) -> None:
-        """Replace the working-notes section with what is on disk now."""
-        self._inject(context)
+        """Set the working-notes section from what is on disk now.
+
+        Unconditionally, unlike :meth:`before_llm`: a new turn starts with
+        no sections, so skipping an unchanged file here would leave the
+        turn without notes. The context itself renders an unchanged body as
+        a pointer to the earlier copy, so this costs no repeated text.
+        """
+        current = self._scratchpad.read()
+        context.set_turn_section(NOTES_SECTION_HEADER, current)
+        self._injected = current
 
     def _inject(self, context: RunContext) -> None:
-        """Put the current notes in the system prompt, if they changed.
+        """Put the current notes on the turn's message, if they changed.
 
         Compared before writing so an unchanged file does not churn the
-        system message on every iteration of a long run.
+        message on every iteration of a long run.
         """
         current = self._scratchpad.read()
         if current == self._injected:
             return
-        context.set_system_section(NOTES_SECTION_HEADER, current)
+        context.set_turn_section(NOTES_SECTION_HEADER, current)
         self._injected = current
 
     def before_llm(self, context: RunContext) -> None:

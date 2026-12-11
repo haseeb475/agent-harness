@@ -135,6 +135,9 @@ class RunSignals:
         memory_operations: Long-term memory reads and writes.
         prompt_tokens: Tokens spent on input across the whole run.
         completion_tokens: Tokens spent on output.
+        cached_prompt_tokens: The part of ``prompt_tokens`` the provider
+            served from its prefix cache; ``0`` when it did not say
+            (ADR-122).
         compactions: Times the context was compacted to fit its budget.
         error_layers: Which layers produced failures, counted.
         worst_tool: The tool that failed most, and how often.
@@ -162,6 +165,7 @@ class RunSignals:
     memory_operations: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_prompt_tokens: int = 0
     compactions: int = 0
     error_layers: dict[str, int] = field(default_factory=dict)
     worst_tool: tuple[str, int] | None = None
@@ -314,6 +318,9 @@ def derive_signals(spans: list[dict[str, Any]]) -> RunSignals:
             signals.llm_retries += _int(attributes.get("harness.llm.retries"))
             signals.prompt_tokens += _int(record.get("tokens_prompt"))
             signals.completion_tokens += _int(record.get("tokens_completion"))
+            signals.cached_prompt_tokens += _int(
+                attributes.get("gen_ai.usage.cache_read.input_tokens")
+            )
         elif name in ("tool.call", "tool"):
             signals.tool_calls += 1
             tool = str(record.get("tool") or "unknown")

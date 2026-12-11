@@ -166,6 +166,12 @@ def mcp_server_of(name: str) -> str | None:
     return prefix or None
 
 
+def _cached_total(context: Any) -> int:
+    """The context's cached-prompt total, or 0 for one that keeps none."""
+    value = getattr(context, "cached_prompt_tokens", 0)
+    return value if isinstance(value, int) else 0
+
+
 @dataclass
 class _Frame:
     """Per-run state. One is pushed per run, including delegated ones.
@@ -189,6 +195,9 @@ class _Frame:
         prompt_at_start: Totals when this run began, so the run span can
             report the whole run's spend.
         completion_at_start: Same, for completion tokens.
+        cached_seen: Same as ``prompt_seen``, for prompt tokens served
+            from the provider's prefix cache (ADR-122).
+        cached_at_start: Same as ``prompt_at_start``, for cached tokens.
         compactions_seen: Baseline for the same reason (ADR-114).
         llm_retries: Retries reported by the client for the call in flight.
         answered: Whether the last response carried no tool calls.
@@ -208,6 +217,8 @@ class _Frame:
     completion_seen: int = 0
     prompt_at_start: int = 0
     completion_at_start: int = 0
+    cached_seen: int = 0
+    cached_at_start: int = 0
     compactions_seen: int = 0
     llm_retries: int = 0
     answered: bool = False
@@ -348,6 +359,8 @@ class TelemetryHook:
                 completion_seen=context.completion_tokens,
                 prompt_at_start=context.prompt_tokens,
                 completion_at_start=context.completion_tokens,
+                cached_seen=_cached_total(context),
+                cached_at_start=_cached_total(context),
                 compactions_seen=context.compactions,
             )
         )
@@ -379,6 +392,12 @@ class TelemetryHook:
                 Attr.GEN_AI_USAGE_OUTPUT_TOKENS: max(
                     0, context.completion_tokens - frame.completion_at_start
                 ),
+                # Absent rather than 0 when nothing was reported, so a
+                # provider without the field does not read as all misses.
+                Attr.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: max(
+                    0, _cached_total(context) - frame.cached_at_start
+                )
+                or None,
                 Attr.CONTEXT_COMPACTIONS: max(
                     0, context.compactions - frame.compactions_seen
                 )
@@ -492,11 +511,14 @@ class TelemetryHook:
         completion = max(0, context.completion_tokens - frame.completion_seen)
         frame.prompt_seen = context.prompt_tokens
         frame.completion_seen = context.completion_tokens
+        cached = max(0, _cached_total(context) - frame.cached_seen)
+        frame.cached_seen = _cached_total(context)
 
         span.update(
             {
                 Attr.GEN_AI_USAGE_INPUT_TOKENS: prompt,
                 Attr.GEN_AI_USAGE_OUTPUT_TOKENS: completion,
+                Attr.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: cached or None,
                 Attr.LLM_TOOL_CALLS: len(tool_calls),
                 Attr.LLM_RESULTED_IN_ANSWER: frame.answered,
                 Attr.LLM_RETRIES: frame.llm_retries or None,
@@ -956,6 +978,10 @@ class TracedLLM:
                     Attr.GEN_AI_USAGE_OUTPUT_TOKENS: getattr(
                         response, "completion_tokens", 0
                     ),
+                    Attr.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: getattr(
+                        response, "cached_prompt_tokens", 0
+                    )
+                    or None,
                     Attr.GEN_AI_RESPONSE_FINISH_REASON: _finish_reason(response),
                 }
             )
